@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+**/__pycache__
+**/*.py[cod]
+.coverage*
+coverage.xml
+htmlcov
+reports
+build-info.txt
+app.tar.gz
+tests
+ansible
