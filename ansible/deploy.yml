@@ -1,0 +1,46 @@
+---
+- name: Deploy student-app on this Ubuntu host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Inspect the existing lab container
+      community.docker.docker_container_info:
+        name: student-app
+      register: existing_app
+
+    - name: Check that the requested port is free before replacing the container
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ app_port | int }}"
+        state: stopped
+        timeout: 2
+        msg: "Port 127.0.0.1:{{ app_port }} is already in use"
+      when: >-
+        not existing_app.exists or not existing_app.container.State.Running or
+        (existing_app.container.NetworkSettings.Ports.get('8080/tcp') |
+         default([], true) | selectattr('HostIp', 'equalto', '127.0.0.1') |
+         selectattr('HostPort', 'equalto', app_port | string) | list | length == 0)
+
+    - name: Start or update the single lab container
+      community.docker.docker_container:
+        name: student-app
+        image: "{{ app_image }}"
+        state: started
+        pull: never
+        restart_policy: on-failure
+        published_ports:
+          - "127.0.0.1:{{ app_port }}:8080"
+
+    - name: Wait for HTTP 200 and a healthy JSON response
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/health"
+        status_code: 200
+        return_content: true
+        use_proxy: false
+        timeout: 3
+      register: app_health
+      until: app_health.status == 200 and (app_health.json | default({})).get('status') == 'ok'
+      retries: 12
+      delay: 2

@@ -1,114 +1,111 @@
+# Локальный CI/CD в Jenkins с Docker и Ansible
 
-# 🚀 CI/CD Demo App (Python)
+Jenkins получает код из GitHub, проверяет его и собирает образ сервиса калькулятора. При включённом `DEPLOY` Ansible запускает контейнер `student-app` на том же Ubuntu-хосте, а Jenkins проверяет `/health`. Сервис в контейнере слушает `0.0.0.0:8080`. Ansible публикует его на `127.0.0.1:APP_PORT` гостевой Ubuntu.
 
-![CI](https://github.com/ThisIsMikeyS/cicd-demo-app/actions/workflows/python-app.yml/badge.svg)
-![Coverage](https://img.shields.io/badge/coverage-100%25-brightgreen.svg)
-![Lint](https://img.shields.io/badge/lint-passing-brightgreen.svg)
-![Last Commit](https://img.shields.io/github/last-commit/ThisIsMikeyS/cicd-demo-app)
-[![codecov](https://codecov.io/gh/ThisIsMikeyS/cicd-demo-app/branch/main/graph/badge.svg)](https://codecov.io/gh/ThisIsMikeyS/cicd-demo-app)
+## Подготовка Ubuntu
 
-
-A minimal Python project to demonstrate continuous integration (CI) and code quality enforcement using GitHub Actions, `unittest`, `coverage.py`, and `flake8`.
-
----
-
-## ✨ Features
-
-- ✅ Basic Python calculator module (`add`, `subtract`, `multiply`, `divide`)
-- 🧪 Unit-tested with `unittest`
-- 📊 Coverage reporting via `coverage.py`
-- 🧼 Linting enforced using `flake8` for code quality
-- 🔁 CI pipeline with GitHub Actions
-- 🛠 Compatible with Visual Studio 2022 on Windows 11
-
----
-
-## 📁 Project Structure
-
-```
-CICDDemoApp/
-├── src/
-│   └── calculator.py            # Application logic
-├── tests/
-│   └── test_calculator.py       # Unit tests
-├── .github/
-│   └── workflows/
-│       └── python-app.yml       # CI/CD pipeline config
-├── .coveragerc                  # Coverage config
-├── .flake8                      # Flake8 linting config
-├── requirements.txt             # Project dependencies
-├── README.md                    # Project documentation
-├── LICENSE                      # MIT License
-```
-
----
-
-## 🧪 Running the Tests Locally
+На той же машине, где работает Jenkins, установите Git, Python, средства проверки кода, Ansible и curl. Docker Engine установите по [официальной инструкции для Ubuntu](https://docs.docker.com/engine/install/ubuntu/).
 
 ```bash
-# Run unit tests
-python -m unittest discover -s tests
-
-# Run tests with coverage
-coverage run -m unittest discover -s tests
-coverage report
+sudo apt update
+sudo apt install git curl python3 python3-flake8 python3-coverage ansible
+sudo usermod -aG docker jenkins
+sudo systemctl restart jenkins
+sudo -u jenkins docker info --format '{{.ServerVersion}}'
+sudo -u jenkins ansible-doc -t module community.docker.docker_container
 ```
 
----
-
-## 🧼 Lint Check (flake8)
+Установите плагины Jenkins **Pipeline**, **Pipeline: Declarative** и **Git**, если их ещё нет. Все проверки и развёртывание выполняются в Ubuntu. Ansible использует `hosts: localhost` и `connection: local`, поэтому SSH не требуется. Модуль `community.docker.docker_container` обращается к Docker Engine через локальный сокет. Собранный образ уже есть у локального Docker Engine и запускается с `pull: never`.
 
 ```bash
-flake8 src tests
-```
-
----
-
-## ⚙️ CI/CD Pipeline (GitHub Actions)
-
-This repo includes a GitHub Actions workflow that:
-
-- Runs on `push` and `pull_request` to `main`
-- Installs Python 3.10
-- Installs dependencies from `requirements.txt`
-- Runs `flake8` for code linting
-- Runs `unittest` with coverage tracking
-- Fails the build if linting or tests fail
-
-Workflow location:
-
-```
-.github/workflows/python-app.yml
-```
-
----
-
-## 🚀 Getting Started (Development)
-
-### Prerequisites
-
-- Python 3.10+
-- GitHub account
-- (Optional) Visual Studio 2022 with Python development tools
-
-### Clone and Run
-
-```bash
-git clone https://github.com/ThisIsMikeyS/cicd-demo-app.git
+git clone https://github.com/Yare2z/cicd-demo-app.git
 cd cicd-demo-app
-python src/calculator.py
 ```
 
----
+## Сервис и тесты
 
-## 🧑‍💻 Author
+```bash
+python3 -m flake8 src tests
+python3 -m coverage run -m unittest discover -s tests -v
+python3 -m coverage xml -o coverage.xml
+```
 
-**Michael Saunders**  
-Freelance Software & Systems Developer | Technical Writer  
-[LinkedIn](https://www.linkedin.com/in/michael-saunders-805785128/) · [GitHub](https://github.com/ThisIsMikeyS)
+Соберите образ и разверните его через Ansible, чтобы проверить сервис вручную. Эти команды рассчитаны на свободный порт `18080`. Если контейнер уже запущен через Jenkins, воспользуйтесь готовым сервисом на его порту.
 
----
+```bash
+app_image="student-app:manual-$(git rev-parse --short HEAD)"
+docker build -t "$app_image" .
+ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+curl --fail 'http://127.0.0.1:18080/health'
+curl --fail 'http://127.0.0.1:18080/add?a=2&b=3'
+curl -i 'http://127.0.0.1:18080/add?a=abc&b=3'
+```
 
-## 📚 License
+`/health` возвращает HTTP 200 и `{"status": "ok"}`. `/add?a=2&b=3` возвращает HTTP 200 и `{"result": 5}`. Запрос с отсутствующим или некорректным числом возвращает HTTP 400. HTTP-тесты запускают временный сервер на свободном порту и останавливают его по завершении.
 
-This project is licensed under the MIT License – see the `LICENSE` file for details.
+## Настройка Jenkins
+
+1. Создайте задачу типа **Pipeline** с именем `student-cd-pipeline`.
+2. В **Configure → Pipeline → Definition** выберите **Pipeline script**. В поле **Script** вставьте текущий текст [`Jenkinsfile`](Jenkinsfile) и сохраните.
+3. Нажмите **Build Now**, если Jenkins ещё не показывает форму параметров. После первого запуска он создаст параметры. Следующие сборки запускайте через **Build with Parameters**.
+
+| Параметр | Тип | Значение по умолчанию | Назначение |
+| --- | --- | --- | --- |
+| `REPO_URL` | Строка | `https://github.com/Yare2z/cicd-demo-app.git` | URL репозитория, который получит этап Checkout. |
+| `GIT_BRANCH` | Строка | `master` | Ветка для сборки. |
+| `RUN_TESTS` | Флаг | `true` | Запустить `unittest` и сформировать XML отчёт о покрытии. |
+| `DEPLOY` | Флаг | `false` | После сборки образа выполнить Deploy и Verify. |
+| `APP_PORT` | Строка | `18080` | Локальный порт сервиса, целое число от 1024 до 65535. |
+
+Этапы идут в порядке **Checkout → Validate → Lint → Test → Build Image → Deploy → Verify**. Если `RUN_TESTS=false`, этап Test пропускается. Для развёртывания требуется `RUN_TESTS=true`. При `DEPLOY=false` оба этапа Deploy и Verify пропускаются. Тег образа имеет вид `student-app:BUILD_NUMBER-SHORT_SHA`. В **Console Output** доступны этапы, SHA коммита, тег и причины ошибок. В **Artifacts** выбранной сборки доступны созданные ею файлы `build-info.txt`, `lint.txt`, `tests.txt` и `coverage.xml`.
+
+## Контрольные сценарии
+
+Для таблицы используйте заданный по умолчанию `REPO_URL`. После сценария А сохраните состояние контейнера для сравнения со сценариями В и Ж.
+
+| Сценарий | Ветка | `RUN_TESTS` | `DEPLOY` | `APP_PORT` | Ожидаемый результат |
+| --- | --- | --- | --- | --- | --- |
+| А. Полная сборка | `master` | `true` | `true` | `18080` | Все этапы успешны, `/health` отвечает HTTP 200. |
+| Б. Только образ | `master` | `false` | `false` | `18080` | Build Image успешен, Test, Deploy и Verify пропущены. |
+| В. Запрет развёртывания без тестов | `master` | `false` | `true` | `18080` | Validate останавливает сборку, состояние контейнера сохраняется. |
+| Г. Ошибка теста | `broken-tests` | `true` | `true` | `18080` | Test завершается ошибкой, Build Image и Deploy пропущены. |
+| Д. Ветка отсутствует | `does-not-exist` | `true` | `true` | `18080` | Checkout завершается ошибкой, образ для сборки отсутствует. |
+| Е. Порт занят | `master` | `true` | `true` | `18081` | При занятом порте Deploy сообщает ошибку привязки, Verify пропускается. |
+| Ж. Повторное развёртывание | `master` | — | — | `18080` | При повторном запуске playbook с тем же образом и портом сохраняются ID и время запуска контейнера. |
+
+Для сценария Е займите выделенный порт в терминале Ubuntu и оставьте процесс работать до окончания сборки. Остановите его сочетанием `Ctrl+C`. Проверка порта идёт до изменения контейнера, поэтому сервис сценария А продолжает работать на `18080`.
+
+```bash
+python3 -m http.server 18081 --bind 127.0.0.1
+```
+
+После успешного сценария А проверьте состояние и доступность сервиса в Ubuntu.
+
+```bash
+docker ps --filter 'name=^/student-app$'
+curl --fail 'http://127.0.0.1:18080/health'
+curl --fail 'http://127.0.0.1:18080/add?a=2&b=3'
+```
+
+Для сценария Ж укажите тег из `build-info.txt` успешной сборки. Запустите команды из корня репозитория от пользователя с доступом к Docker. Запишите `Id` и `StartedAt` после каждого запуска. Совпадение этих значений подтверждает, что Ansible сохранил тот же работающий экземпляр. Задача проверки `/health` ждёт HTTP 200 и значения `status: ok`.
+
+```bash
+app_image='student-app:BUILD_NUMBER-SHORT_SHA'  # подставьте фактический тег
+ansible-playbook -i localhost, ansible/deploy.yml --syntax-check
+ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
+ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
+docker ps --filter 'name=^/student-app$'
+```
+
+Чтобы вернуться к предыдущему образу, возьмите тег рабочей сборки из её `build-info.txt`, проверьте наличие образа с `docker image inspect` и передайте этот тег как `app_image` тому же playbook. Проверьте `/health` после изменения.
+
+Для остановки и удаления учебного контейнера используйте его точное имя.
+
+```bash
+docker stop student-app
+docker rm student-app
+```
+
+Исходный калькулятор написал Michael Saunders. Условия лицензии приведены в [`LICENSE`](LICENSE).
