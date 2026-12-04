@@ -21,7 +21,8 @@ pipeline {
                 deleteDir()
                 script {
                     if (!params.REPO_URL?.trim() || !params.GIT_BRANCH?.trim()) {
-                        error('Checkout: REPO_URL and GIT_BRANCH must not be empty')
+                        echo 'Checkout skipped: Validate will reject empty REPO_URL or GIT_BRANCH'
+                        return
                     }
                     checkout scmGit(
                         branches: [[name: "refs/heads/${params.GIT_BRANCH}"]],
@@ -82,11 +83,18 @@ pipeline {
                     rc=0
                     python3 -m coverage run -m unittest discover -s tests -v >tests.txt 2>&1 || rc=$?
                     cat tests.txt
+                    report_rc=0
+                    if [ -f .coverage ] || [ "$rc" -eq 0 ]; then
+                        python3 -m coverage xml -o coverage.xml || report_rc=$?
+                    fi
+                    if [ "$report_rc" -ne 0 ]; then
+                        echo "Test: coverage XML generation failed (exit $report_rc)" >&2
+                    fi
                     if [ "$rc" -ne 0 ]; then
                         echo "Test: unittest failed (exit $rc)" >&2
                         exit "$rc"
                     fi
-                    python3 -m coverage xml -o coverage.xml
+                    exit "$report_rc"
                 '''
             }
         }
