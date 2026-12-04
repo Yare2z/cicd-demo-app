@@ -4,16 +4,19 @@ Jenkins получает код из GitHub, проверяет его и соб
 
 ## Подготовка Ubuntu
 
-На той же машине, где работает Jenkins, установите Git, Python, средства проверки кода, Ansible и curl. Docker Engine установите по [официальной инструкции для Ubuntu](https://docs.docker.com/engine/install/ubuntu/).
+В той же Ubuntu, где установлен Jenkins, установите Docker Engine, Ansible и инструменты проверки из репозитория Ubuntu.
 
 ```bash
 sudo apt update
-sudo apt install git curl python3 python3-flake8 python3-coverage ansible
+sudo apt install git curl docker.io docker-buildx ansible python3-flake8 python3-coverage python3-docker
+sudo systemctl enable --now docker
 sudo usermod -aG docker jenkins
 sudo systemctl restart jenkins
 sudo -u jenkins docker info --format '{{.ServerVersion}}'
 sudo -u jenkins ansible-doc -t module community.docker.docker_container
 ```
+
+Учётная запись `jenkins` входит в группу `docker`, чтобы Pipeline мог обращаться к Docker без `sudo`. Обычного пользователя добавлять в эту группу для лабораторной не требуется. В ручных командах ниже доступ к Docker получает `sudo`.
 
 Установите плагины Jenkins **Pipeline**, **Pipeline: Declarative** и **Git**, если их ещё нет. Все проверки и развёртывание выполняются в Ubuntu. Ansible использует `hosts: localhost` и `connection: local`, поэтому SSH не требуется. Модуль `community.docker.docker_container` обращается к Docker Engine через локальный сокет. Собранный образ уже есть у локального Docker Engine и запускается с `pull: never`.
 
@@ -34,8 +37,8 @@ python3 -m coverage xml -o coverage.xml
 
 ```bash
 app_image="student-app:manual-$(git rev-parse --short HEAD)"
-docker build -t "$app_image" .
-ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+sudo docker build -t "$app_image" .
+sudo ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
 curl --fail 'http://127.0.0.1:18080/health'
 curl --fail 'http://127.0.0.1:18080/add?a=2&b=3'
 curl -i 'http://127.0.0.1:18080/add?a=abc&b=3'
@@ -57,7 +60,7 @@ curl -i 'http://127.0.0.1:18080/add?a=abc&b=3'
 | `DEPLOY` | Флаг | `false` | После сборки образа выполнить Deploy и Verify. |
 | `APP_PORT` | Строка | `18080` | Локальный порт сервиса, целое число от 1024 до 65535. |
 
-Этапы идут в порядке **Checkout → Validate → Lint → Test → Build Image → Deploy → Verify**. Если `RUN_TESTS=false`, этап Test пропускается. Для развёртывания требуется `RUN_TESTS=true`. При `DEPLOY=false` оба этапа Deploy и Verify пропускаются. Тег образа имеет вид `student-app:BUILD_NUMBER-SHORT_SHA`. В **Console Output** доступны этапы, SHA коммита, тег и причины ошибок. В **Artifacts** выбранной сборки доступны созданные ею файлы `build-info.txt`, `lint.txt`, `tests.txt` и `coverage.xml`.
+Этапы идут в порядке **Checkout → Validate → Lint → Test → Build Image → Deploy → Verify**. Если `RUN_TESTS=false`, этап Test пропускается. Для развёртывания требуется `RUN_TESTS=true`. При `DEPLOY=false` оба этапа Deploy и Verify пропускаются. Тег образа имеет вид `student-app:BUILD_NUMBER-SHORT_SHA`. В **Console Output** доступны этапы, SHA коммита, тег и причины ошибок. В **Artifacts** выбранной сборки доступны созданные ею файлы `build-info.txt`, `lint.txt`, `tests.txt` и `coverage.xml`. Если тесты завершились с ошибкой, но успели собрать данные о покрытии, Jenkins сохраняет `coverage.xml` и останавливает Pipeline на стадии Test.
 
 ## Контрольные сценарии
 
@@ -82,30 +85,30 @@ python3 -m http.server 18081 --bind 127.0.0.1
 После успешного сценария А проверьте состояние и доступность сервиса в Ubuntu.
 
 ```bash
-docker ps --filter 'name=^/student-app$'
+sudo docker ps --filter 'name=^/student-app$'
 curl --fail 'http://127.0.0.1:18080/health'
 curl --fail 'http://127.0.0.1:18080/add?a=2&b=3'
 ```
 
-Для сценария Ж укажите тег из `build-info.txt` успешной сборки. Запустите команды из корня репозитория от пользователя с доступом к Docker. Запишите `Id` и `StartedAt` после каждого запуска. Совпадение этих значений подтверждает, что Ansible сохранил тот же работающий экземпляр. Задача проверки `/health` ждёт HTTP 200 и значения `status: ok`.
+Для сценария Ж укажите тег из `build-info.txt` успешной сборки. Запустите команды из корня репозитория в Ubuntu. Запишите `Id` и `StartedAt` после каждого запуска. Совпадение этих значений подтверждает, что Ansible сохранил тот же работающий экземпляр. Задача проверки `/health` ждёт HTTP 200 и значения `status: ok`.
 
 ```bash
 app_image='student-app:BUILD_NUMBER-SHORT_SHA'  # подставьте фактический тег
 ansible-playbook -i localhost, ansible/deploy.yml --syntax-check
-ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
-docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
-ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
-docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
-docker ps --filter 'name=^/student-app$'
+sudo ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+sudo docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
+sudo ansible-playbook -i localhost, ansible/deploy.yml -e "app_image=$app_image" -e app_port=18080
+sudo docker inspect --format '{{.Id}} {{.State.StartedAt}}' student-app
+sudo docker ps --filter 'name=^/student-app$'
 ```
 
-Чтобы вернуться к предыдущему образу, возьмите тег рабочей сборки из её `build-info.txt`, проверьте наличие образа с `docker image inspect` и передайте этот тег как `app_image` тому же playbook. Проверьте `/health` после изменения.
+Чтобы вернуться к предыдущему образу, возьмите тег рабочей сборки из её `build-info.txt`, проверьте наличие образа с `sudo docker image inspect` и передайте этот тег как `app_image` тому же playbook. Проверьте `/health` после изменения.
 
 Для остановки и удаления учебного контейнера используйте его точное имя.
 
 ```bash
-docker stop student-app
-docker rm student-app
+sudo docker stop student-app
+sudo docker rm student-app
 ```
 
 Исходный калькулятор написал Michael Saunders. Условия лицензии приведены в [`LICENSE`](LICENSE).
